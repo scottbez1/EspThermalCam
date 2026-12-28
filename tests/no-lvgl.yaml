@@ -1,0 +1,71 @@
+# Build test: every option the Guition example leaves out, and a display without LVGL
+esphome:
+  name: thermal-test
+
+esp32:
+  variant: esp32p4
+  flash_size: 16MB
+  engineering_sample: true
+  framework:
+    type: esp-idf
+
+psram:
+  mode: hex
+  speed: 200MHz
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+
+logger:
+
+uvc_thermal_camera:
+  id: thermal
+  name: Camera
+  vid: 0x0BDA
+  pid: 0x5830
+  scale: 2.5
+  rotation: 90
+  mirror: true
+  palette: white hot
+  image_source: radiometric
+  temperature_range:
+    min_value: 15°C
+    max_value: 60°C
+  overlay:
+    crosshair: false
+    temperature_unit: F
+    threshold: 5
+  jpeg_quality: 60
+  max_framerate: 10
+  idle_framerate: 0 fps
+  update_interval: 250ms
+  on_frame:
+    - component.update: panel
+
+image:
+  - platform: uvc_thermal_camera
+    id: thermal_image
+
+sensor:
+  - platform: uvc_thermal_camera
+    type: region
+    name: Region
+    x: 40
+    y: 60
+    width: 20
+    height: 12
+    statistic: max
+
+esp_ldo:
+  - channel: 3
+    voltage: 2.5V
+
+display:
+  - platform: mipi_dsi
+    id: panel
+    model: JC4880P443
+    update_interval: never
+    auto_clear_enabled: false
+    lambda: it.image(0, 0, id(thermal_image));

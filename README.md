@@ -1,0 +1,167 @@
+# EspThermalCam
+
+An ESPHome component that turns an ESP32-P4 into a host for USB thermal cameras of the Topdon TC001 / InfiRay P2 Pro
+family. It does on the microcontroller what
+[PyThermalCameraHASS](https://github.com/scottbez1/PyThermalCameraHASS) does on a Raspberry Pi:
+
+- live false-colour picture on the device's own screen, through LVGL or a display lambda
+- a normal ESPHome camera entity for Home Assistant, plus optional MJPEG for anything else
+- temperature sensors: center, min, max, average, median, 90th percentile, and any region of the picture
+- crosshair and hot/cold spot markers with temperatures, ten palettes
+
+The target board is the Guition JC4880P443 (ESP32-P4, 480x800). It needs an ESP32-P4: the 5 MB/s these cameras send
+does not fit through the full speed USB of the other chips.
+
+> **Status:** compiles with ESPHome 2026.12.2, and the decoding, statistics and drawing are tested on a PC. It has
+> not run on a board with a camera yet. Frame rate and USB behaviour still have to be confirmed there.
+
+## Getting started
+
+[`examples/guition-jc4880p443.yaml`](examples/guition-jc4880p443.yaml) is a complete configuration for the Guition
+board. Copy it, provide the secrets it names, and flash it.
+
+- **Chip revision:** boards sold as "V3" have a newer ESP32-P4. Set `engineering_sample: false` for those.
+- **USB port:** the camera goes on the *high speed* USB-C port; the full speed one is for power and flashing.
+- **Power:** the port has to supply 5 V to the camera. I could not confirm that this board does. If the camera shows
+  no sign of life, use an adapter that feeds in 5 V, or a powered high speed hub together with
+  `usb_host: {enable_hubs: true}`.
+
+In the log, a working camera looks like this, with a statistics line every 10 seconds at `DEBUG` level:
+
+```
+[I][uvc_thermal_camera]: Streaming 256x384 at 25.0 fps
+[D][uvc_thermal_camera]: 25.0 fps, … ms per frame; dropped 0, incomplete 0, USB errors 0
+```
+
+25 fps needs the time per frame to stay below 40 ms.
+
+## Configuration
+
+```yaml
+external_components:
+  - source: github://scottbez1/EspThermalCam
+    components: [uvc_thermal_camera]
+
+uvc_thermal_camera:
+  name: Thermal Camera
+```
+
+| Option | Default | |
+|---|---|---|
+| `scale` | `1.875` | Size of the picture relative to the 256x192 sensor, 1 to 4 in steps of 0.125 (0.25 when rotated by 90 or 270). 1.875 gives 480x360, 2.5 gives 640x480. |
+| `rotation` | `0` | `0`, `90`, `180` or `270` degrees clockwise. |
+| `mirror` | `false` | Flip left and right. |
+| `palette` | `ironbow` | `ironbow`, `inferno`, `magma`, `plasma`, `viridis`, `jet`, `hot`, `rainbow`, `white_hot`, `black_hot` |
+| `image_source` | `preview` | `preview` colours the camera's own enhanced picture, as PyThermalCamera does. `radiometric` colours the measured temperatures. |
+| `temperature_range` | automatic | `min_value` and `max_value` of the colour scale, for `radiometric` only. |
+| `overlay` | | `crosshair`, `markers`, `labels` (all `true`), `temperature_unit` (`C` or `F`), `threshold` (`2.0`: how many degrees C the extremes must differ from the average to be marked). |
+| `jpeg_quality` | `80` | 10 to 100. |
+| `max_framerate` | `25` | Limit for the network streams. The screen always gets every frame. |
+| `idle_framerate` | `0.1 fps` | How often Home Assistant's still image refreshes while nobody watches. |
+| `update_interval` | `1s` | How often the sensors update. |
+| `vid`, `pid` | any | Only use this USB device. |
+| `on_frame` | | Automation that runs for each new picture. |
+
+The network streams and the screen share one picture, including scale, rotation and overlay.
+
+### Screen
+
+```yaml
+image:
+  - platform: uvc_thermal_camera
+    id: thermal_image
+```
+
+This is an ordinary ESPHome image that updates itself. Use it as `src` of an LVGL `image` widget. It is transparent
+while no camera is connected. For landscape, set `rotation: 90` in `lvgl:` and `scale: 2.5` here. Keep LVGL's own image
+zoom out of it: scaling in the component uses hardware, LVGL's does not.
+
+Without LVGL, draw it in the display lambda and redraw on each frame:
+
+```yaml
+uvc_thermal_camera:
+  on_frame:
+    - component.update: panel
+
+display:
+  - platform: mipi_dsi
+    id: panel
+    update_interval: never
+    auto_clear_enabled: false
+    lambda: it.image(0, 0, id(thermal_image));
+```
+
+### Sensors
+
+```yaml
+sensor:
+  - platform: uvc_thermal_camera
+    type: center # min, max, average, p50, p90, framerate
+    name: Center Temperature
+  - platform: uvc_thermal_camera
+    type: region
+    name: Breaker 1
+    x: 40
+    y: 60
+    width: 20
+    height: 12
+    statistic: max # min, max, average
+```
+
+Regions are in sensor pixels (256x192), before scale, rotation and mirror. Temperatures become unavailable when the
+camera is unplugged or switched off. For the first seconds after it is plugged in, before it has calibrated itself,
+the readings are not accurate.
+
+### Other entities
+
+```yaml
+binary_sensor:
+  - platform: uvc_thermal_camera # on while frames arrive
+    name: Camera Connected
+switch:
+  - platform: uvc_thermal_camera # stops the USB stream
+    name: Camera Streaming
+select:
+  - platform: uvc_thermal_camera # remembered across restarts
+    name: Palette
+```
+
+### Streaming to other services
+
+ESPHome's own MJPEG server works with this camera and serves one viewer at a time:
+
+```yaml
+esp32_camera_web_server:
+  - port: 8080
+    mode: stream
+```
+
+## Supported cameras
+
+Any USB video camera that offers 256x384 YUY2 with the camera's picture in the upper half and 16 bit temperatures
+(Kelvin x 64) in the lower half. That is the Topdon TC001, the InfiRay P2 Pro and their relatives. If a connected
+camera does not offer that format, the log says so.
+
+## How it works
+
+| Where | What |
+|---|---|
+| USB driver task, core 0 | Collects frames with Espressif's `usb_host_uvc`. If processing falls behind it drops frames, so delay does not build up. |
+| Processing task, core 0 | Statistics, palette, hardware scaling and rotation (PPA), overlay, hardware JPEG. |
+| Main loop, core 1 | Swaps in finished pictures (triple buffered) and publishes states, leaving the core to LVGL. |
+
+## Tests
+
+```sh
+g++ -std=c++20 -O1 -fsanitize=address,undefined -Wall -Wextra -I components/uvc_thermal_camera \
+  tests/test_thermal_frame.cpp -o /tmp/test_thermal_frame && /tmp/test_thermal_frame
+esphome compile tests/no-lvgl.yaml
+```
+
+## Credits
+
+- [PyThermalCamera](https://github.com/leswright1977/PyThermalCamera) by Les Wright, and LeoDJ, who worked out
+  [the frame format](https://github.com/LeoDJ/P2Pro-Viewer)
+- [p2-viewer](https://github.com/stanelie/p2-viewer), whose notes on running a P2 Pro on the ESP32-P4 helped avoid
+  several traps
+- [espcontrol](https://github.com/jtenniswood/espcontrol) for the pinout of the Guition board
