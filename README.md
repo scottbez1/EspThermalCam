@@ -21,10 +21,15 @@ does not fit through the full speed USB of the other chips.
 board. Copy it, provide the secrets it names, and flash it.
 
 - **Chip revision:** boards sold as "V3" have a newer ESP32-P4. Set `engineering_sample: false` for those.
-- **USB port:** the camera goes on the *high speed* USB-C port; the full speed one is for power and flashing.
-- **Power:** the port has to supply 5 V to the camera. I could not confirm that this board does. If the camera shows
-  no sign of life, use an adapter that feeds in 5 V, or a powered high speed hub together with
-  `usb_host: {enable_hubs: true}`.
+- **USB port:** the camera goes straight into the *high speed* USB-C port; the full speed one is for power and
+  flashing.
+- **Power:** power the board through the full speed USB-C port, or `VIN` on the 4 pin connector `CN2`. On the V1.0
+  schematic both USB-C ports share one 5 V net (`USB5V_IN`), so the camera is then powered too, always on.
+  - A battery or the 5 V pins of the expansion header run the board but **not** the camera: they sit behind the
+    battery charger and do not reach that net.
+  - Do not connect a second supply, such as a powered hub, to the high speed port. Nothing separates the two ports, so
+    the supplies would feed into each other.
+  - The supply carries the board, the camera and any battery charging. Use a decent one if the camera drops out.
 
 In the log, a working camera looks like this, with a statistics line every 10 seconds at `DEBUG` level:
 
