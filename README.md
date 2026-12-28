@@ -22,7 +22,7 @@ board. Copy it, provide the secrets it names, and flash it.
 
 - **Chip revision:** boards sold as "V3" have a newer ESP32-P4. Set `engineering_sample: false` for those.
 - **USB port:** the camera goes straight into the *high speed* USB-C port; the full speed one is for power and
-  flashing.
+  flashing. See the [diagram](#usb-ports-on-the-guition-board) below.
 - **Power:** power the board through the full speed USB-C port, or `VIN` on the 4 pin connector `CN2`. On the V1.0
   schematic both USB-C ports share one 5 V net (`USB5V_IN`), so the camera is then powered too, always on.
   - A battery or the 5 V pins of the expansion header run the board but **not** the camera: they sit behind the
@@ -30,6 +30,16 @@ board. Copy it, provide the secrets it names, and flash it.
   - Do not connect a second supply, such as a powered hub, to the high speed port. Nothing separates the two ports, so
     the supplies would feed into each other.
   - The supply carries the board, the camera and any battery charging. Use a decent one if the camera drops out.
+
+### USB ports on the Guition board
+
+![Back of the board with the pin header on the right: the upper USB-C port is full speed, for power and flashing; the lower one, next to the 4 pin connector, is high speed, for the thermal camera](docs/guition-usb-ports.svg)
+
+Simplified and not to scale, after the interface description in Guition's specification sheet (V1.0). To check your
+own board, unplug the camera and connect one port at a time to a computer: only the full speed port shows up as a "USB
+JTAG/serial debug unit" (`303a:1001`).
+
+### Checking that it works
 
 In the log, a working camera looks like this, with a statistics line every 10 seconds at `DEBUG` level:
 
