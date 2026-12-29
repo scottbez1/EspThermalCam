@@ -87,7 +87,7 @@ state across restarts, and the options above only provide the state they start w
 |---|---|---|
 | `streaming` | Camera Streaming | Switch. Stops the USB stream; the camera stays powered. |
 | `palette` | Palette | Select. |
-| `image_source` | Picture Source | Select: `Camera` or `Temperature`, which are `preview` and `radiometric` above. |
+| `image_source` | Picture Mode | Select: `Built-in` or `Color-mapped`, which are `preview` and `radiometric` above. |
 | `fixed_range` | Fixed Color Range | Switch. Off: the colors follow the scene. On: they span the two numbers below. |
 | `range_min`, `range_max` | Color Range Min, Color Range Max | Numbers, at least 1 °C apart; one pushes the other along. |
 | `crosshair` | Crosshair | Switch. |
@@ -95,7 +95,9 @@ state across restarts, and the options above only provide the state they start w
 | `labels` | Temperature Labels | Switch, for the temperatures next to crosshair and markers. |
 | `temperature_unit` | Overlay Unit | Select: `°C` or `°F`, for the labels in the picture only. |
 
-The color range only has an effect while Picture Source is `Temperature`; the camera scales its own picture itself.
+Both picture modes are thermal. `Built-in` colors the picture the camera has already enhanced for viewing, so a color does
+not stand for a certain temperature. `Color-mapped` colors the measured temperatures, using the color range; the range has
+no effect on `Built-in`.
 
 Rename a control or give it an ID with the usual options, or leave it out with `false`. `controls: false` leaves out all
 of them.

@@ -98,7 +98,7 @@ TOGGLES = {
 # The options are in the order of the C++ enums
 CHOICES = {
     CONF_PALETTE: (Choice.CHOICE_PALETTE, PALETTES),
-    CONF_IMAGE_SOURCE: (Choice.CHOICE_IMAGE_SOURCE, ["Camera", "Temperature"]),
+    CONF_IMAGE_SOURCE: (Choice.CHOICE_IMAGE_SOURCE, ["Built-in", "Color-mapped"]),
     CONF_TEMPERATURE_UNIT: (Choice.CHOICE_TEMPERATURE_UNIT, ["°C", "°F"]),
 }
 CONTROL_NAMES = {
@@ -108,7 +108,7 @@ CONTROL_NAMES = {
     CONF_LABELS: "Temperature Labels",
     CONF_FIXED_RANGE: "Fixed Color Range",
     CONF_PALETTE: "Palette",
-    CONF_IMAGE_SOURCE: "Picture Source",
+    CONF_IMAGE_SOURCE: "Picture Mode",
     CONF_TEMPERATURE_UNIT: "Overlay Unit",
     CONF_RANGE_MIN: "Color Range Min",
     CONF_RANGE_MAX: "Color Range Max",
