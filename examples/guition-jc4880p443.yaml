@@ -57,6 +57,13 @@ uvc_thermal_camera:
   scale: 1.875 # 480x360, the full width of the panel
   overlay:
     temperature_unit: C
+  # Switches, selects and numbers for the settings are created without being listed.
+  # These two have an ID for the buttons on the screen.
+  controls:
+    streaming:
+      id: streaming_switch
+    palette:
+      id: palette_select
 
 # MJPEG at http://<device>:8080/, for browsers and anything else that is not Home Assistant
 esp32_camera_web_server:
@@ -121,16 +128,6 @@ sensor:
 binary_sensor:
   - platform: uvc_thermal_camera
     name: Camera Connected
-
-switch:
-  - platform: uvc_thermal_camera
-    name: Camera Streaming
-    id: streaming_switch
-
-select:
-  - platform: uvc_thermal_camera
-    name: Palette
-    id: palette_select
 
 # ---------------- display ----------------
 

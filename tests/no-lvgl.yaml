@@ -41,6 +41,7 @@ uvc_thermal_camera:
   max_framerate: 10
   idle_framerate: 0 fps
   update_interval: 250ms
+  controls: false
   on_frame:
     - component.update: panel
 

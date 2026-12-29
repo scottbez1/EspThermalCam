@@ -32,6 +32,21 @@ namespace esphome::uvc_thermal_camera {
 
 enum ImageSource : uint8_t { IMAGE_SOURCE_PREVIEW, IMAGE_SOURCE_RADIOMETRIC };
 
+/// Settings that are on or off
+enum Toggle : uint8_t {
+  TOGGLE_STREAMING,
+  TOGGLE_CROSSHAIR,
+  TOGGLE_MARKERS,
+  TOGGLE_LABELS,
+  TOGGLE_FIXED_RANGE,
+};
+
+/// Settings with a list of options
+enum Choice : uint8_t { CHOICE_PALETTE, CHOICE_IMAGE_SOURCE, CHOICE_TEMPERATURE_UNIT };
+
+/// Narrowest fixed colour range in degrees
+static constexpr float MIN_FIXED_SPAN = 1.0f;
+
 enum Measurement : uint8_t {
   MEASUREMENT_CENTER,
   MEASUREMENT_MIN,
@@ -100,10 +115,10 @@ class UvcThermalCamera final : public camera::Camera {
     this->view_ = View{nullptr, width, height, scale16, rotation, mirror};
   }
   void set_image_source(ImageSource source) { this->image_source_ = source; }
-  void set_temperature_range(float low, float high) {
-    this->range_low_ = celsius_to_raw(low);
-    this->range_high_ = celsius_to_raw(high);
-    this->fixed_range_ = true;
+  void set_temperature_range(float low, float high, bool fixed) {
+    this->range_low_ = low;
+    this->range_high_ = high;
+    this->fixed_range_ = fixed;
   }
   void set_overlay(bool crosshair, bool markers, bool labels, bool fahrenheit, float threshold) {
     this->show_crosshair_ = crosshair;
@@ -122,6 +137,16 @@ class UvcThermalCamera final : public camera::Camera {
   /// Stops or starts the USB stream; takes effect within about a second.
   void set_enabled(bool enabled);
   bool is_enabled() const { return this->enabled_; }
+
+  // Settings that may change at any time; the next frame uses them
+  void set_toggle(Toggle toggle, bool state);
+  void set_choice(Choice choice, uint8_t index);
+  uint8_t get_choice(Choice choice) const;
+  /// Both keep the range at least MIN_FIXED_SPAN wide by moving the other end
+  void set_range_low(float celsius);
+  void set_range_high(float celsius);
+  float get_range_low() const { return this->range_low_; }
+  float get_range_high() const { return this->range_high_; }
   /// True while valid frames arrive.
   bool is_streaming() const { return this->streaming_; }
 
@@ -198,22 +223,22 @@ class UvcThermalCamera final : public camera::Camera {
   uint32_t idle_interval_{0};
   uint32_t update_interval_{1000};
   float marker_threshold_{2.0f};
-  float range_low_{0.0f};
-  float range_high_{0.0f};
   uint16_t vid_{0};
   uint16_t pid_{0};
-  ImageSource image_source_{IMAGE_SOURCE_PREVIEW};
   uint8_t jpeg_quality_{80};
   uint8_t max_framerate_{25};
-  bool fixed_range_{false};
-  bool show_crosshair_{true};
-  bool show_markers_{true};
-  bool show_labels_{true};
-  bool fahrenheit_{false};
   bool has_frame_callback_{false};
 
   // Shared between tasks
   std::atomic<Palette> palette_{PALETTE_ID_IRONBOW};
+  std::atomic<ImageSource> image_source_{IMAGE_SOURCE_PREVIEW};
+  std::atomic<float> range_low_{15.0f};  // degrees Celsius
+  std::atomic<float> range_high_{40.0f};
+  std::atomic<bool> fixed_range_{false};
+  std::atomic<bool> show_crosshair_{true};
+  std::atomic<bool> show_markers_{true};
+  std::atomic<bool> show_labels_{true};
+  std::atomic<bool> fahrenheit_{false};
   std::atomic<bool> enabled_{true};
   std::atomic<bool> streaming_{false};
   std::atomic<bool> device_gone_{false};
@@ -249,6 +274,7 @@ class UvcThermalCamera final : public camera::Camera {
   uint8_t drawing_{0};
   uint8_t frame_credit_{0};
   uint8_t lut_palette_{PALETTE_COUNT};
+  ImageSource lut_source_{IMAGE_SOURCE_PREVIEW};
 
   // Main loop only
   std::vector<camera::CameraListener *> listeners_;

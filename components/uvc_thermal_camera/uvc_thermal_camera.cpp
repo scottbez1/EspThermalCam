@@ -370,20 +370,28 @@ void UvcThermalCamera::measure_(const uint16_t *raw) {
 
 bool UvcThermalCamera::render_(const uint8_t *frame, uint16_t *picture) {
   const Palette palette = this->palette_;
-  if (palette != this->lut_palette_) {
-    if (this->image_source_ == IMAGE_SOURCE_PREVIEW) {
+  const ImageSource source = this->image_source_;
+  if (palette != this->lut_palette_ || source != this->lut_source_) {
+    if (source == IMAGE_SOURCE_PREVIEW) {
       build_preview_lut(this->lut_, palette);
     } else {
       build_linear_lut(this->lut_, palette);
     }
     this->lut_palette_ = palette;
+    this->lut_source_ = source;
   }
 
-  if (this->image_source_ == IMAGE_SOURCE_PREVIEW) {
+  if (source == IMAGE_SOURCE_PREVIEW) {
+    this->auto_low_ = this->auto_high_ = NAN;
     colorize_preview(this->colored_, preview_plane(frame), this->lut_, this->view_.mirror);
   } else {
-    float low = this->range_low_, high = this->range_high_;
-    if (!this->fixed_range_) {
+    float low, high;
+    if (this->fixed_range_) {
+      low = celsius_to_raw(this->range_low_);
+      high = celsius_to_raw(this->range_high_);
+      // Start afresh when it becomes automatic again
+      this->auto_low_ = this->auto_high_ = NAN;
+    } else {
       // Leave out the extremes, and follow the scene gently so that the colours do not flicker
       low = this->stats_->percentile(0.5f);
       high = this->stats_->percentile(99.5f);
@@ -596,6 +604,64 @@ void UvcThermalCamera::set_enabled(bool enabled) {
   this->enabled_ = enabled;
   if (this->task_ != nullptr)
     xTaskNotifyGive(this->task_);
+}
+
+void UvcThermalCamera::set_toggle(Toggle toggle, bool state) {
+  switch (toggle) {
+    case TOGGLE_STREAMING:
+      this->set_enabled(state);
+      break;
+    case TOGGLE_CROSSHAIR:
+      this->show_crosshair_ = state;
+      break;
+    case TOGGLE_MARKERS:
+      this->show_markers_ = state;
+      break;
+    case TOGGLE_LABELS:
+      this->show_labels_ = state;
+      break;
+    case TOGGLE_FIXED_RANGE:
+      this->fixed_range_ = state;
+      break;
+  }
+}
+
+void UvcThermalCamera::set_choice(Choice choice, uint8_t index) {
+  switch (choice) {
+    case CHOICE_PALETTE:
+      this->palette_ = static_cast<Palette>(index);
+      break;
+    case CHOICE_IMAGE_SOURCE:
+      this->image_source_ = static_cast<ImageSource>(index);
+      break;
+    case CHOICE_TEMPERATURE_UNIT:
+      this->fahrenheit_ = index != 0;
+      break;
+  }
+}
+
+uint8_t UvcThermalCamera::get_choice(Choice choice) const {
+  switch (choice) {
+    case CHOICE_PALETTE:
+      return this->palette_;
+    case CHOICE_IMAGE_SOURCE:
+      return this->image_source_;
+    case CHOICE_TEMPERATURE_UNIT:
+      return this->fahrenheit_ ? 1 : 0;
+  }
+  return 0;
+}
+
+void UvcThermalCamera::set_range_low(float celsius) {
+  this->range_low_ = celsius;
+  if (this->range_high_ < celsius + MIN_FIXED_SPAN)
+    this->range_high_ = celsius + MIN_FIXED_SPAN;
+}
+
+void UvcThermalCamera::set_range_high(float celsius) {
+  this->range_high_ = celsius;
+  if (this->range_low_ > celsius - MIN_FIXED_SPAN)
+    this->range_low_ = celsius - MIN_FIXED_SPAN;
 }
 
 // The requests also come from the web server's task

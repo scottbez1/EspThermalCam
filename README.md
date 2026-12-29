@@ -75,7 +75,41 @@ uvc_thermal_camera:
 | `idle_framerate` | `0.1 fps` | How often Home Assistant's still image refreshes while nobody watches. |
 | `update_interval` | `1s` | How often the sensors update. |
 | `vid`, `pid` | any | Only use this USB device. |
+| `controls` | all | Entities for changing settings while it runs, see [below](#controls). |
 | `on_frame` | | Automation that runs for each new picture. |
+
+### Controls
+
+These entities are created by default, so they show up in Home Assistant without being listed. They remember their
+state across restarts, and the options above only provide the state they start with the first time.
+
+| `controls` key | Default name | |
+|---|---|---|
+| `streaming` | Camera Streaming | Switch. Stops the USB stream; the camera stays powered. |
+| `palette` | Palette | Select. |
+| `image_source` | Picture Source | Select: `Camera` or `Temperature`, which are `preview` and `radiometric` above. |
+| `fixed_range` | Fixed Color Range | Switch. Off: the colors follow the scene. On: they span the two numbers below. |
+| `range_min`, `range_max` | Color Range Min, Color Range Max | Numbers, at least 1 °C apart; one pushes the other along. |
+| `crosshair` | Crosshair | Switch. |
+| `markers` | Hot and Cold Markers | Switch. |
+| `labels` | Temperature Labels | Switch, for the temperatures next to crosshair and markers. |
+| `temperature_unit` | Overlay Unit | Select: `°C` or `°F`, for the labels in the picture only. |
+
+The color range only has an effect while Picture Source is `Temperature`; the camera scales its own picture itself.
+
+Rename a control or give it an ID with the usual options, or leave it out with `false`. `controls: false` leaves out all
+of them.
+
+```yaml
+uvc_thermal_camera:
+  controls:
+    palette:
+      name: Thermal Colors
+      id: palette_select
+    crosshair: false
+```
+
+### Picture
 
 The network streams and the screen share one picture, including scale, rotation and overlay.
 
@@ -127,18 +161,12 @@ Regions are in sensor pixels (256x192), before scale, rotation and mirror. Tempe
 camera is unplugged or switched off. For the first seconds after it is plugged in, before it has calibrated itself,
 the readings are not accurate.
 
-### Other entities
+### Connection state
 
 ```yaml
 binary_sensor:
   - platform: uvc_thermal_camera # on while frames arrive
     name: Camera Connected
-switch:
-  - platform: uvc_thermal_camera # stops the USB stream
-    name: Camera Streaming
-select:
-  - platform: uvc_thermal_camera # remembered across restarts
-    name: Palette
 ```
 
 ### Streaming to other services
