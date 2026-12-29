@@ -2,20 +2,33 @@
 substitutions:
   name: thermal-camera
   friendly_name: Thermal Camera
+  # Ends of the color range sliders on the screen, in °F
+  range_slider_min: "0"
+  range_slider_max: "250"
+  # How often the readings update on the screen, and how often they are sent to Home Assistant.
+  # Redrawing them with every frame of the camera slows the picture down.
+  screen_update_interval: 200ms
+  ha_update_interval: 60s
 
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
+  on_boot:
+    priority: -100 # after LVGL and the restored settings are set up
+    then:
+      - globals.set:
+          id: ui_ready
+          value: "true"
+      - script.execute: refresh_range_ui
 
 esp32:
   variant: esp32p4
   flash_size: 16MB
-  # For chip revisions before v3. Set to false on boards sold as "V3".
-  engineering_sample: true
+  # For chip revision v3 and later. Set to true for older chips. The two need different firmware: with the wrong one
+  # the board restarts over and over before anything of ESPHome shows in the log.
+  engineering_sample: false
   framework:
     type: esp-idf
-    advanced:
-      execute_from_psram: true
 
 psram:
   mode: hex
@@ -54,16 +67,71 @@ uvc_thermal_camera:
   id: thermal
   name: Camera
   palette: ironbow
-  scale: 1.875 # 480x360, the full width of the panel
+  # Color the measured temperatures. The auto / manual color range has no effect
+  # on the camera's built-in picture ("preview").
+  image_source: radiometric
+  update_interval: ${screen_update_interval}
+  scale: 1.875 # 480x360 plus the histogram, the full width of the panel
   overlay:
-    temperature_unit: C
+    temperature_unit: F
+  histogram: true # adds 56 rows below the picture
   # Switches, selects and numbers for the settings are created without being listed.
-  # These two have an ID for the buttons on the screen.
+  # These have an ID for the controls on the screen.
   controls:
     streaming:
       id: streaming_switch
-    palette:
-      id: palette_select
+    image_source:
+      id: picture_mode_select
+    fixed_range:
+      id: fixed_range_switch
+      on_state:
+        - script.execute: refresh_range_ui
+    range_min:
+      id: range_min_number
+      on_value:
+        - script.execute: refresh_range_ui
+    range_max:
+      id: range_max_number
+      on_value:
+        - script.execute: refresh_range_ui
+
+globals:
+  - id: ui_ready # settings are restored before the widgets can be updated
+    type: bool
+    initial_value: "false"
+
+script:
+  # Settings (from the screen, Home Assistant or flash) -> range controls.
+  # The settings are in °C, the screen is in °F.
+  - id: refresh_range_ui
+    then:
+      - if:
+          condition:
+            lambda: 'return id(ui_ready);'
+          then:
+            - lvgl.widget.update:
+                id: range_auto_button
+                state:
+                  checked: !lambda 'return !id(fixed_range_switch).state;'
+            - lvgl.widget.update:
+                id: range_manual_button
+                state:
+                  checked: !lambda 'return id(fixed_range_switch).state;'
+            - lvgl.widget.update:
+                id: range_sliders
+                hidden: !lambda 'return !id(fixed_range_switch).state;'
+            - lvgl.slider.update:
+                id: range_min_slider
+                value: !lambda 'return (int) lroundf(celsius_to_fahrenheit(id(range_min_number).state));'
+            - lvgl.slider.update:
+                id: range_max_slider
+                value: !lambda 'return (int) lroundf(celsius_to_fahrenheit(id(range_max_number).state));'
+            - lvgl.label.update:
+                id: range_min_label
+                text: !lambda 'return str_sprintf("Min %.0f°F", celsius_to_fahrenheit(id(range_min_number).state));'
+            - lvgl.label.update:
+                id: range_max_label
+                text: !lambda 'return str_sprintf("Max %.0f°F", celsius_to_fahrenheit(id(range_max_number).state));'
 
 # MJPEG at http://<device>:8080/, for browsers and anything else that is not Home Assistant
 esp32_camera_web_server:
@@ -74,44 +142,48 @@ image:
   - platform: uvc_thermal_camera
     id: thermal_image
 
+# The sensors are in °C (Home Assistant converts them); the screen shows °F, and
+# "--" while the camera is off or unplugged.
 sensor:
   - platform: uvc_thermal_camera
     type: center
     name: Center Temperature
+    filters: &ha_filters
+      # Limits Home Assistant only. "No reading" (NaN) passes right away.
+      - throttle_with_priority: ${ha_update_interval}
     id: center_temperature
-    on_value:
+    on_raw_value: # before the filter, so every update
       - lvgl.label.update:
           id: center_label
-          text:
-            format: "%.1f °C"
-            args: [x]
+          text: !lambda 'return std::isnan(x) ? std::string("--") : str_sprintf("%.1f°F", celsius_to_fahrenheit(x));'
   - platform: uvc_thermal_camera
     type: max
     name: Max Temperature
-    on_value:
+    filters: *ha_filters
+    on_raw_value: # before the filter, so every update
       - lvgl.label.update:
           id: max_label
-          text:
-            format: "Max %.1f °C"
-            args: [x]
+          text: !lambda 'return std::isnan(x) ? std::string("Max --") : str_sprintf("Max %.1f°F", celsius_to_fahrenheit(x));'
   - platform: uvc_thermal_camera
     type: min
     name: Min Temperature
-    on_value:
+    filters: *ha_filters
+    on_raw_value: # before the filter, so every update
       - lvgl.label.update:
           id: min_label
-          text:
-            format: "Min %.1f °C"
-            args: [x]
+          text: !lambda 'return std::isnan(x) ? std::string("Min --") : str_sprintf("Min %.1f°F", celsius_to_fahrenheit(x));'
   - platform: uvc_thermal_camera
     type: average
     name: Average Temperature
+    filters: *ha_filters
   - platform: uvc_thermal_camera
     type: p50
     name: Median Temperature
+    filters: *ha_filters
   - platform: uvc_thermal_camera
     type: p90
     name: 90th Percentile Temperature
+    filters: *ha_filters
   # A part of the picture, in sensor pixels (256x192):
   # - platform: uvc_thermal_camera
   #   type: region
@@ -124,6 +196,7 @@ sensor:
   - platform: uvc_thermal_camera
     type: framerate
     name: Frame Rate
+    filters: *ha_filters
 
 binary_sensor:
   - platform: uvc_thermal_camera
@@ -158,6 +231,7 @@ i2c:
 touchscreen:
   - platform: gt911
     display: panel
+    reset_pin: GPIO3
 
 display:
   - platform: mipi_dsi
@@ -176,7 +250,7 @@ font:
       type: gfonts
       family: Roboto
     id: font_large
-    size: 96
+    size: 64
 
 lvgl:
   displays: panel
@@ -191,9 +265,15 @@ lvgl:
             src: thermal_image
             align: TOP_MID
         - label:
+            align: TOP_MID
+            y: 420
+            text: "Center"
+            text_font: font_small
+            text_color: 0xB4B4B4
+        - label:
             id: center_label
             align: TOP_MID
-            y: 390
+            y: 450
             text: "--"
             text_font: font_large
             text_color: 0xFFFFFF
@@ -201,7 +281,7 @@ lvgl:
             id: min_label
             align: TOP_LEFT
             x: 24
-            y: 520
+            y: 528
             text: "Min --"
             text_font: font_small
             text_color: 0x60A0FF
@@ -209,29 +289,57 @@ lvgl:
             id: max_label
             align: TOP_RIGHT
             x: -24
-            y: 520
+            y: 528
             text: "Max --"
             text_font: font_small
             text_color: 0xFF6050
+        # Color range: Auto follows the scene, Manual spans the two sliders
         - button:
-            align: BOTTOM_LEFT
+            id: range_auto_button
+            align: TOP_LEFT
             x: 24
-            y: -40
-            width: 204
-            height: 100
+            y: 576
+            width: 136
+            height: 64
+            bg_color: 0x333333
+            checked:
+              bg_color: 0x2563EB
             on_click:
-              - select.next: palette_select
+              - switch.turn_off: fixed_range_switch
             widgets:
               - label:
                   align: CENTER
-                  text: "Palette"
+                  text: "Auto"
                   text_font: font_small
+                  text_color: 0xFFFFFF
         - button:
-            align: BOTTOM_RIGHT
-            x: -24
-            y: -40
-            width: 204
-            height: 100
+            id: range_manual_button
+            align: TOP_LEFT
+            x: 168
+            y: 576
+            width: 136
+            height: 64
+            bg_color: 0x333333
+            checked:
+              bg_color: 0x2563EB
+            on_click:
+              - select.set:
+                  id: picture_mode_select
+                  option: "Color-mapped" # the range only applies to this mode
+              - switch.turn_on: fixed_range_switch
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "Manual"
+                  text_font: font_small
+                  text_color: 0xFFFFFF
+        - button:
+            align: TOP_LEFT
+            x: 320
+            y: 576
+            width: 136
+            height: 64
+            bg_color: 0x333333
             on_click:
               - switch.toggle: streaming_switch
             widgets:
@@ -239,3 +347,69 @@ lvgl:
                   align: CENTER
                   text: "On / Off"
                   text_font: font_small
+                  text_color: 0xFFFFFF
+        - obj:
+            id: range_sliders
+            align: TOP_LEFT
+            x: 24
+            y: 660
+            width: 432
+            height: 130
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            scrollable: false
+            hidden: true
+            widgets:
+              - label:
+                  id: range_min_label
+                  align: TOP_LEFT
+                  y: 10
+                  text: "Min --"
+                  text_font: font_small
+                  text_color: 0x60A0FF
+              - slider:
+                  id: range_min_slider
+                  align: TOP_RIGHT
+                  x: -16
+                  y: 20
+                  width: 230
+                  height: 18
+                  min_value: ${range_slider_min}
+                  max_value: ${range_slider_max}
+                  bg_color: 0x333333
+                  bg_opa: COVER
+                  indicator:
+                    bg_color: 0x60A0FF
+                  knob:
+                    bg_color: 0xFFFFFF
+                  on_change: # touch only, not updates from refresh_range_ui
+                    - number.set:
+                        id: range_min_number
+                        value: !lambda 'return fahrenheit_to_celsius(x);'
+              - label:
+                  id: range_max_label
+                  align: TOP_LEFT
+                  y: 74
+                  text: "Max --"
+                  text_font: font_small
+                  text_color: 0xFF6050
+              - slider:
+                  id: range_max_slider
+                  align: TOP_RIGHT
+                  x: -16
+                  y: 84
+                  width: 230
+                  height: 18
+                  min_value: ${range_slider_min}
+                  max_value: ${range_slider_max}
+                  bg_color: 0x333333
+                  bg_opa: COVER
+                  indicator:
+                    bg_color: 0xFF6050
+                  knob:
+                    bg_color: 0xFFFFFF
+                  on_change: # touch only, not updates from refresh_range_ui
+                    - number.set:
+                        id: range_max_number
+                        value: !lambda 'return fahrenheit_to_celsius(x);'

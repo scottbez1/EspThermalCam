@@ -104,7 +104,7 @@ bool UvcThermalCamera::allocate_() {
   if (this->colored_ == nullptr)
     return false;
 
-  const size_t raw_size = this->view_.width * this->view_.height * sizeof(uint16_t);
+  const size_t raw_size = this->view_.width * this->total_height_() * sizeof(uint16_t);
   this->picture_size_ = round_up(raw_size);
   for (auto &picture : this->pictures_) {
     picture = allocate(this->picture_size_);
@@ -133,7 +133,7 @@ void UvcThermalCamera::dump_config() {
                 "  Picture: %dx%d from %s, rotated %d degrees%s\n"
                 "  JPEG: quality %u, up to %u fps\n"
                 "  Measurement interval: %" PRIu32 " ms",
-                LOG_STR_ARG(this->get_log_name()), this->view_.width, this->view_.height,
+                LOG_STR_ARG(this->get_log_name()), this->view_.width, this->total_height_(),
                 this->image_source_ == IMAGE_SOURCE_PREVIEW ? "the camera's picture" : "temperatures",
                 this->view_.rotation, this->view_.mirror ? ", mirrored" : "", this->jpeg_quality_, this->max_framerate_,
                 this->update_interval_);
@@ -250,6 +250,7 @@ bool UvcThermalCamera::open_stream_() {
   uvc_host_stream_format_get(this->stream_, &format);
   ESP_LOGI(TAG, "Streaming %ux%u at %.1f fps", format.h_res, format.v_res, format.fps);
   this->auto_low_ = this->auto_high_ = NAN;
+  this->histogram_.reset();
   this->last_log_ = millis();
   this->logged_frames_ = 0;
   this->processing_us_ = 0;
@@ -314,6 +315,8 @@ void UvcThermalCamera::process_frame_(const uvc_host_frame_t *frame) {
   if (!this->render_(frame->data, picture))
     return;
   this->draw_overlay_(raw, picture);
+  if (this->histogram_height_ != 0)
+    this->draw_histogram_(picture);
 
   const uint8_t single = this->single_requesters_.exchange(0);
   if ((single | stream) != 0)
@@ -383,6 +386,8 @@ bool UvcThermalCamera::render_(const uint8_t *frame, uint16_t *picture) {
 
   if (source == IMAGE_SOURCE_PREVIEW) {
     this->auto_low_ = this->auto_high_ = NAN;
+    this->shown_low_ = this->stats_->min;
+    this->shown_high_ = this->stats_->max;
     colorize_preview(this->colored_, preview_plane(frame), this->lut_, this->view_.mirror);
   } else {
     float low, high;
@@ -407,6 +412,8 @@ bool UvcThermalCamera::render_(const uint8_t *frame, uint16_t *picture) {
       this->auto_low_ = low;
       this->auto_high_ = high;
     }
+    this->shown_low_ = low;
+    this->shown_high_ = high;
     colorize_radiometric(this->colored_, radiometric_plane(frame), std::clamp(low, 0.0f, 65535.0f),
                          std::clamp(high, 0.0f, 65535.0f), this->lut_, this->view_.mirror);
   }
@@ -444,6 +451,23 @@ bool UvcThermalCamera::render_(const uint8_t *frame, uint16_t *picture) {
     return false;
   }
   return true;
+}
+
+void UvcThermalCamera::draw_histogram_(uint16_t *picture) {
+  View strip{};
+  strip.pixels = picture + this->view_.width * this->view_.height;
+  strip.width = this->view_.width;
+  strip.height = this->histogram_height_;
+  if (!this->stats_->is_valid()) {
+    strip.fill(0, 0, strip.width, strip.height, COLOR_BLACK);
+    return;
+  }
+  const bool fahrenheit = this->fahrenheit_;
+  this->histogram_.update(*this->stats_, this->shown_low_, this->shown_high_, fahrenheit, strip.width);
+  // The preview's colours do not stand for temperatures
+  const uint16_t *lut = this->lut_source_ == IMAGE_SOURCE_RADIOMETRIC ? this->lut_ : nullptr;
+  draw_histogram(strip, this->histogram_, lut, raw_to_celsius(this->shown_low_), raw_to_celsius(this->shown_high_),
+                 fahrenheit, std::max(1, this->view_.scale16 / 16));
 }
 
 void UvcThermalCamera::draw_overlay_(const uint16_t *raw, uint16_t *picture) {
@@ -492,11 +516,11 @@ void UvcThermalCamera::encode_(const uint16_t *picture, uint8_t single, uint8_t 
     config.sub_sample = JPEG_DOWN_SAMPLING_YUV422;
     config.image_quality = this->jpeg_quality_;
     config.width = this->view_.width;
-    config.height = this->view_.height;
+    config.height = this->total_height_();
     uint32_t length = 0;
     esp_err_t err = jpeg_encoder_process(
         this->jpeg_, &config, reinterpret_cast<const uint8_t *>(picture),
-        this->view_.width * this->view_.height * sizeof(uint16_t), jpeg->data, jpeg->capacity, &length);
+        this->view_.width * this->total_height_() * sizeof(uint16_t), jpeg->data, jpeg->capacity, &length);
     if (err != ESP_OK) {
       ESP_LOGW(TAG, "JPEG encoding failed: %s", esp_err_to_name(err));
       break;

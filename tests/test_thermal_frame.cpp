@@ -91,6 +91,111 @@ static void test_stats() {
   CHECK_NEAR(stats->percentile(50), 0xFFFF, 1 << stats->bin_shift);
 }
 
+static void test_histogram() {
+  auto stats = std::make_unique<FrameStats>();
+  std::vector<uint16_t> raw(SENSOR_PIXELS);
+  const auto settle = [&](Histogram &histogram, float low, float high, bool fahrenheit) {
+    for (int i = 0; i < 100; i++)
+      histogram.update(*stats, low, high, fahrenheit, 480);
+  };
+  // Evenly spread values give even bars, however bins and bars line up; the bars are round and cover the range
+  for (const int span : {97, 128, 1000, 1024, 8192}) {
+    for (const bool fahrenheit : {false, true}) {
+      for (int i = 0; i < SENSOR_PIXELS; i++)
+        raw[i] = 19000 + i % span;
+      stats->compute(raw.data());
+      Histogram histogram;
+      settle(histogram, 19000, 19000 + span, fahrenheit);
+      const float margin = Histogram::VALUE_SPREAD / RAW_PER_KELVIN;  // the ends fade out
+      for (int bar = 1; bar < histogram.count - 1; bar++) {
+        if (histogram.start_of(bar) > Histogram::from_celsius(raw_to_celsius(19000) + margin, fahrenheit) &&
+            histogram.start_of(bar + 1) < Histogram::from_celsius(raw_to_celsius(19000 + span) - margin, fahrenheit))
+          CHECK_NEAR(histogram.heights[bar], 1.0, 0.03);
+      }
+      const float low = Histogram::from_celsius(raw_to_celsius(19000), fahrenheit);
+      const float high = Histogram::from_celsius(raw_to_celsius(19000 + span), fahrenheit);
+      const float width = histogram.step / 100.0f;
+      CHECK(histogram.start_of(0) <= low + 0.01f && histogram.start_of(1) > low - 0.01f);
+      CHECK(histogram.start_of(histogram.count) >= high - 0.01f);
+      CHECK(histogram.start_of(histogram.count - 1) < high + 0.01f);
+      CHECK(width >= (fahrenheit ? 0.199f : 0.099f) && width / (high - low) * 480 >= 1.65f);
+    }
+  }
+  // A quarter of the pixels is half as high; what is outside the range ends up in the outer bars
+  const auto at = [](float celsius) { return static_cast<uint16_t>(std::lround(celsius_to_raw(celsius))); };
+  for (int i = 0; i < SENSOR_PIXELS; i++)
+    raw[i] = i % 10 == 0 ? at(5) : i % 10 == 1 ? at(90) : at(i % 10 < 4 ? 25.05f : 35.05f);
+  stats->compute(raw.data());
+  Histogram histogram;
+  settle(histogram, celsius_to_raw(20), celsius_to_raw(40), false);
+  CHECK(histogram.step == 10);
+  const auto sum = [&](float from, float to) {
+    float total = 0;
+    for (int bar = 1; bar < histogram.count - 1; bar++) {
+      if (histogram.start_of(bar) > from && histogram.start_of(bar) < to)
+        total += histogram.heights[bar] * histogram.heights[bar];
+    }
+    return total;
+  };
+  CHECK_NEAR(sum(34, 36) / sum(24, 26), 3.0, 0.1);
+  CHECK(histogram.heights[0] > 0.3f && histogram.heights[histogram.count - 1] > 0.3f);
+  CHECK_NEAR(sum(29, 31), 0, 0.001);
+  // A moving range takes the bars along, without smearing them
+  const float before = sum(34, 36);
+  histogram.update(*stats, celsius_to_raw(21), celsius_to_raw(41), false, 480);
+  CHECK_NEAR(sum(34, 36), before, 0.001);
+  CHECK_NEAR(sum(29, 31), 0, 0.001);
+  // The step does not flip back and forth around its limit, 24 degrees here
+  histogram.update(*stats, celsius_to_raw(20), celsius_to_raw(44.5f), false, 480);
+  CHECK(histogram.step == 10);
+  histogram.update(*stats, celsius_to_raw(20), celsius_to_raw(60), false, 480);
+  CHECK(histogram.step == 20);
+  histogram.update(*stats, celsius_to_raw(20), celsius_to_raw(43.5f), false, 480);
+  CHECK(histogram.step == 20);
+  // The full range of the example's sliders, 0 to 250 °F
+  Histogram wide;
+  wide.update(*stats, celsius_to_raw(-17.78f), celsius_to_raw(121.11f), true, 480);
+  CHECK(wide.step == 200);
+
+  CHECK(tick_step(0.3f) == 1 && tick_step(1.5f) == 2 && tick_step(5) == 5 && tick_step(5.1f) == 10);
+  CHECK(tick_step(130) == 200 && tick_step(1e9f) == 10000);
+  // Everything beyond the range, an empty range, and the widest one, for the narrowest and widest pictures
+  settle(histogram, 30000, 31000, false);
+  CHECK_NEAR(histogram.heights[0], 1, 0.001);
+  for (const int width : {192, 480, 1024}) {
+    for (const bool fahrenheit : {false, true}) {
+      for (int high = 0; high <= 65535; high += 13) {
+        histogram.update(*stats, 0, high, fahrenheit, width);
+        CHECK(histogram.count >= 1 && histogram.count < Histogram::MAX_BARS);
+      }
+    }
+  }
+  settle(histogram, 19000, 19000, true);
+  for (int bar = 0; bar < histogram.count; bar++)
+    CHECK(histogram.heights[bar] >= 0 && histogram.heights[bar] <= 1.001f);
+}
+
+/// Pixels per raw value of a real frame, around its median. The camera leaves out most values, in a cycle of 20.
+static void test_histogram_of_real_values() {
+  static constexpr int COUNTS[][2] = {{0, 995}, {4, 2308}, {12, 1262}, {16, 1295}, {20, 2596}, {28, 2888}, {32, 2802}, {36, 1338}, {40, 2653}, {48, 1567}, {52, 1761}, {56, 3522}, {64, 2982}, {68, 1165}, {72, 2199}, {80, 1110}, {84, 2142}, {88, 961}, {92, 1971}};
+  std::vector<uint16_t> raw;
+  for (const auto &[offset, count] : COUNTS)
+    raw.insert(raw.end(), count, 18204 + offset);
+  CHECK(raw.size() <= SENSOR_PIXELS);
+  raw.resize(SENSOR_PIXELS, 18104);  // the rest of the frame, below the range
+  auto stats = std::make_unique<FrameStats>();
+  stats->compute(raw.data());
+  for (const bool fahrenheit : {false, true}) {
+    Histogram histogram;
+    histogram.update(*stats, 18204, 18300, fahrenheit, 480);
+    float lowest = 1.0f;
+    for (int bar = 2; bar < histogram.count - 2; bar++)
+      lowest = std::min(lowest, histogram.heights[bar]);
+    printf("real values: %d bars, lowest %.2f\n", histogram.count, lowest);
+    CHECK(lowest > 0.6f);
+  }
+}
+
 static void test_region() {
   std::vector<uint16_t> raw(SENSOR_PIXELS, 1000);
   raw[191 * SENSOR_WIDTH + 255] = 5000;
@@ -208,12 +313,28 @@ static void test_overlay_bounds() {
       draw_label(view, x, y, 750.9f, false, 4);
     }
   }
+  uint16_t lut[256];
+  build_linear_lut(lut, PALETTE_ID_IRONBOW);
+  Histogram histogram;
+  auto stats = std::make_unique<FrameStats>();
+  stats->compute(scene(20.0f, 60.0f, 2).data());
+  for (const float high : {20.0f, 20.5f, 33.3f, 750.9f}) {
+    for (const bool fahrenheit : {false, true}) {
+      histogram.update(*stats, celsius_to_raw(-12.3f), celsius_to_raw(high), fahrenheit, w);
+      std::fill_n(histogram.heights, histogram.count, 2.0f);
+      for (const int size : {1, 4}) {
+        draw_histogram(view, histogram, lut, -12.3f, high, fahrenheit, size);
+        draw_histogram(view, histogram, nullptr, 20.0f, high, fahrenheit, size);
+        draw_histogram(view, histogram, lut, -12.3f, high, !fahrenheit, size);
+      }
+    }
+  }
   CHECK(std::all_of(memory.begin(), memory.begin() + w * guard, [](uint16_t v) { return v == 0x1234; }));
   CHECK(std::all_of(memory.end() - w * guard, memory.end(), [](uint16_t v) { return v == 0x1234; }));
 }
 
 /// A synthetic picture to look at, as PPM.
-static void write_sample(const char *path, Palette palette, int rotation) {
+static void write_sample(const char *path, Palette palette, int rotation, bool fahrenheit) {
   const auto raw = scene(21.0f, 63.0f, 3);
   auto stats = std::make_unique<FrameStats>();
   stats->compute(raw.data());
@@ -223,10 +344,19 @@ static void write_sample(const char *path, Palette palette, int rotation) {
   colorize_radiometric(colored.data(), raw.data(), stats->percentile(0.5f), stats->percentile(99.5f), lut, false);
   const bool swap = rotation % 180 != 0;
   const int scale16 = 32, w = 512, h = 384;
-  std::vector<uint16_t> pixels(w * h);
+  const int strip_height = ((swap ? w : h) + 55) / 56 * 8;
+  std::vector<uint16_t> pixels(w * h + (swap ? h : w) * strip_height);
   View view{pixels.data(), swap ? h : w, swap ? w : h, scale16, rotation, false};
   scale(colored, view);
   const int size = scale16 / 16, center = 96 * 256 + 128;
+  Histogram histogram;
+  for (int i = 0; i < 100; i++)
+    histogram.update(*stats, stats->percentile(0.5f), stats->percentile(99.5f), fahrenheit, view.width);
+  View strip = view;
+  strip.pixels += view.width * view.height;
+  strip.height = strip_height;
+  draw_histogram(strip, histogram, lut, raw_to_celsius(stats->percentile(0.5f)),
+                 raw_to_celsius(stats->percentile(99.5f)), fahrenheit, size);
   int x, y;
   view.locate(stats->min_index, x, y);
   draw_marker(view, x, y, COLOR_BLUE, size);
@@ -238,7 +368,7 @@ static void write_sample(const char *path, Palette palette, int rotation) {
   draw_crosshair(view, x, y, size);
   draw_label(view, x, y, raw_to_celsius(raw[center]), false, size);
   std::ofstream file(path, std::ios::binary);
-  file << "P6 " << view.width << " " << view.height << " 255\n";
+  file << "P6 " << view.width << " " << view.height + strip_height << " 255\n";
   for (const uint16_t p : pixels) {
     const char rgb[3] = {static_cast<char>((p >> 8) & 0xF8), static_cast<char>((p >> 3) & 0xFC), static_cast<char>(p << 3)};
     file.write(rgb, 3);
@@ -248,14 +378,16 @@ static void write_sample(const char *path, Palette palette, int rotation) {
 int main(int argc, char **argv) {
   test_conversion();
   test_stats();
+  test_histogram();
+  test_histogram_of_real_values();
   test_region();
   test_palettes();
   test_colorize();
   test_locate();
   test_overlay_bounds();
   if (argc > 1) {
-    write_sample((std::string(argv[1]) + "/ironbow.ppm").c_str(), PALETTE_ID_IRONBOW, 0);
-    write_sample((std::string(argv[1]) + "/rainbow90.ppm").c_str(), PALETTE_ID_RAINBOW, 90);
+    write_sample((std::string(argv[1]) + "/ironbow.ppm").c_str(), PALETTE_ID_IRONBOW, 0, true);
+    write_sample((std::string(argv[1]) + "/rainbow90.ppm").c_str(), PALETTE_ID_RAINBOW, 90, false);
   }
   printf(failures == 0 ? "all tests passed\n" : "%d checks failed\n", failures);
   return failures != 0;

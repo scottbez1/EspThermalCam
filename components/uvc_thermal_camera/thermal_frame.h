@@ -87,6 +87,116 @@ struct FrameStats {
   }
 };
 
+/// Smallest step of 1, 2 or 5 times a power of ten, in whole numbers, that is at least @p minimum.
+inline int tick_step(float minimum) {
+  for (int power = 1; power < 10000; power *= 10) {
+    for (const int factor : {1, 2, 5}) {
+      if (factor * power >= minimum)
+        return factor * power;
+    }
+  }
+  return 10000;
+}
+
+/// Bars for drawing: how the pixels spread over a range of raw values, taken from FrameStats' fine bins.
+/// Each bar stands for a fixed span between round temperatures, so it keeps its meaning while the range moves.
+struct Histogram {
+  static constexpr int MIN_BAR_WIDTH = 2;  // picture pixels
+  static constexpr int MAX_BARS = 640;     // for the widest picture, 1024 pixels, with bars 15% too narrow
+  static constexpr float SMOOTHING = 0.3f;
+  /// The cameras do not use all raw values. The one tested sends only multiples of 4, without every fifth of those, at
+  /// room temperature. Spreading each value over that whole cycle keeps the holes out of the bars.
+  static constexpr float VALUE_SPREAD = 20.0f;
+
+  float heights[MAX_BARS]{};  // 0 to 1
+  int count{0};
+  int first{0};  // the first bar starts at first * step
+  int step{0};   // hundredths of a degree per bar
+  bool fahrenheit{false};
+
+  void reset() { this->count = this->step = 0; }
+
+  static float from_celsius(float celsius, bool fahrenheit) { return fahrenheit ? celsius * 1.8f + 32.0f : celsius; }
+  /// Where a bar starts, in degrees of the unit shown.
+  float start_of(int bar) const { return (this->first + bar) * (this->step / 100.0f); }
+
+  /// Pixels outside the range count towards the first or last bar, like they get the first or last colour.
+  /// @param width of the drawing in pixels
+  void update(const FrameStats &stats, float low, float high, bool use_fahrenheit, int width) {
+    high = std::max(high, low + 1.0f);
+    const float start = from_celsius(raw_to_celsius(low), use_fahrenheit);
+    const float raw_per_degree = use_fahrenheit ? RAW_PER_KELVIN / 1.8f : RAW_PER_KELVIN;
+    const float degrees = (high - low) / raw_per_degree;
+    const int new_step = this->choose_step_(degrees, use_fahrenheit, width);
+    const float bar_degrees = new_step / 100.0f;
+    const int new_first = static_cast<int>(std::floor(start / bar_degrees));
+    const int new_count =
+        std::clamp(static_cast<int>(std::ceil((start + degrees) / bar_degrees)) - new_first, 1, MAX_BARS);
+
+    std::fill_n(this->counts_, new_count, 0.0f);
+    const float bars_per_raw = 1.0f / (bar_degrees * raw_per_degree);
+    const float bin_bars = (1 << stats.bin_shift) * bars_per_raw;
+    const float spread = std::max(bin_bars, VALUE_SPREAD * bars_per_raw);
+    const float origin = start / bar_degrees - new_first + (stats.min - low) * bars_per_raw;
+    const int last_bin = (stats.max - stats.min) >> stats.bin_shift;
+    for (int bin = 0; bin <= last_bin; bin++) {
+      if (stats.bins[bin] == 0)
+        continue;
+      // Spread a bin over all bars it touches: bins and bars rarely line up, which would show as a comb
+      const float from = origin + (bin + 0.5f) * bin_bars - spread / 2;
+      const float to = from + spread;
+      const float density = stats.bins[bin] / spread;
+      const int first_bar = std::clamp(static_cast<int>(std::floor(from)), 0, new_count - 1);
+      const int last_bar = std::clamp(static_cast<int>(std::floor(to)), 0, new_count - 1);
+      for (int bar = first_bar; bar <= last_bar; bar++) {
+        const float left = bar == 0 ? from : std::max<float>(from, bar);
+        const float right = bar == new_count - 1 ? to : std::min<float>(to, bar + 1);
+        this->counts_[bar] += std::max(0.0f, right - left) * density;
+      }
+    }
+    // Scale to the inner bars, so that a pile of pixels outside the range does not flatten the rest
+    float highest = 0.0f;
+    for (int bar = 1; bar < new_count - 1; bar++)
+      highest = std::max(highest, this->counts_[bar]);
+    if (highest <= 0.0f)
+      highest = std::max({this->counts_[0], this->counts_[new_count - 1], 1.0f});
+
+    // Smooth each temperature on its own, also when it has moved to another bar
+    const bool same_bars = new_step == this->step && use_fahrenheit == this->fahrenheit;
+    std::copy_n(this->heights, MAX_BARS, this->previous_);
+    for (int bar = 0; bar < new_count; bar++) {
+      // The square root keeps small spots visible next to a large background
+      const float height = std::sqrt(std::min(1.0f, this->counts_[bar] / highest));
+      const int old = bar + new_first - this->first;
+      const bool known = same_bars && old >= 0 && old < this->count;
+      this->heights[bar] = known ? this->previous_[old] + (height - this->previous_[old]) * SMOOTHING : height;
+    }
+    this->count = new_count;
+    this->first = new_first;
+    this->step = new_step;
+    this->fahrenheit = use_fahrenheit;
+  }
+
+ protected:
+  int choose_step_(float degrees, bool use_fahrenheit, int width) const {
+    // The values the tested camera really sends are about 5 raw units apart, 0.08 °C or 0.14 °F
+    const int finest = use_fahrenheit ? 20 : 10;
+    const float wanted = degrees * 100.0f * MIN_BAR_WIDTH / width;
+    // Stay with the current step near the limit, or a range that wavers there would make the bars flicker
+    if (use_fahrenheit == this->fahrenheit) {
+      for (const float slack : {0.85f, 1.15f}) {
+        if (std::max(tick_step(wanted * slack), finest) == this->step)
+          return this->step;
+      }
+    }
+    return std::max(tick_step(wanted), finest);
+  }
+
+  // Too large for the stack of the task
+  float counts_[MAX_BARS];
+  float previous_[MAX_BARS];
+};
+
 /// Rectangle in sensor pixels.
 struct Region {
   int16_t x, y, width, height;
@@ -244,13 +354,19 @@ inline void draw_text(View &view, int x, int y, const char *text, int size, uint
 
 static constexpr uint16_t COLOR_BLACK = 0x0000;
 static constexpr uint16_t COLOR_WHITE = 0xFFFF;
+static constexpr uint16_t COLOR_DARK_GREY = 0x39E7;
+static constexpr uint16_t COLOR_GREY = 0x7BEF;
 static constexpr uint16_t COLOR_RED = 0xF800;
 static constexpr uint16_t COLOR_BLUE = 0x001F;
+
+inline void format_temperature(char (&text)[16], float celsius, bool fahrenheit) {
+  snprintf(text, sizeof(text), "%.1f%c", fahrenheit ? celsius * 1.8f + 32.0f : celsius, fahrenheit ? 'F' : 'C');
+}
 
 /// Draws a temperature beside a point, on a black box and moved inward where it would leave the picture.
 inline void draw_label(View &view, int x, int y, float celsius, bool fahrenheit, int size) {
   char text[16];
-  snprintf(text, sizeof(text), "%.1f%c", fahrenheit ? celsius * 1.8f + 32.0f : celsius, fahrenheit ? 'F' : 'C');
+  format_temperature(text, celsius, fahrenheit);
   const int width = (static_cast<int>(strlen(text)) * (GLYPH_WIDTH + 1) + 1) * size;
   const int height = (GLYPH_HEIGHT + 2) * size;
   const int gap = 6 * size;
@@ -275,6 +391,67 @@ inline void draw_marker(View &view, int x, int y, uint16_t color, int size) {
   const int radius = 2 * size;
   view.fill(x - radius - size, y - radius - size, (radius + size) * 2 + 1, (radius + size) * 2 + 1, COLOR_BLACK);
   view.fill(x - radius, y - radius, radius * 2 + 1, radius * 2 + 1, color);
+}
+
+/// Fills a strip with the bars and, below them, a temperature scale.
+/// @param lut colours of the bars from low to high, or nullptr for white
+inline void draw_histogram(View &strip, const Histogram &histogram, const uint16_t *lut, float low, float high,
+                           bool fahrenheit, int size) {
+  static constexpr int TICK_HEIGHT = 3;
+  // Not black, which the first colours of most palettes are close to
+  strip.fill(0, 0, strip.width, strip.height, COLOR_DARK_GREY);
+  const int text_top = strip.height - (GLYPH_HEIGHT + 1) * size;
+  const int base = text_top - TICK_HEIGHT - 1;
+
+  // Both ends to a tenth of a degree
+  char text[16];
+  format_temperature(text, low, fahrenheit);
+  const int char_width = (GLYPH_WIDTH + 1) * size;
+  const int text_left = size + static_cast<int>(strlen(text)) * char_width;
+  draw_text(strip, size, text_top, text, size, COLOR_WHITE);
+  format_temperature(text, high, fahrenheit);
+  const int text_right = strip.width - static_cast<int>(strlen(text)) * char_width;
+  draw_text(strip, text_right, text_top, text, size, COLOR_WHITE);
+
+  // Ticks at round temperatures in the unit shown, far enough apart to stay uncluttered
+  const float first = Histogram::from_celsius(low, fahrenheit);
+  const float last = Histogram::from_celsius(high, fahrenheit);
+  if (last <= first)
+    return;
+  const float pixels_per_degree = strip.width / (last - first);
+  const int step = tick_step(10 * char_width / pixels_per_degree);
+  for (int tick = static_cast<int>(std::ceil(first / step)) * step; tick <= last; tick += step) {
+    const int x = std::min(static_cast<int>((tick - first) * pixels_per_degree), strip.width - 1);
+    strip.fill(x, 0, 1, base, COLOR_GREY);  // behind the bars
+    strip.fill(x, base, 1, TICK_HEIGHT, COLOR_WHITE);
+    snprintf(text, sizeof(text), "%d", tick);
+    const int width = static_cast<int>(strlen(text)) * char_width - size;
+    const int left = x - width / 2;
+    // The ends have their own labels
+    if (left >= text_left + char_width && left + width + char_width <= text_right)
+      draw_text(strip, left, text_top, text, size, COLOR_WHITE);
+  }
+
+  // Not yet updated for this unit
+  if (histogram.fahrenheit != fahrenheit)
+    return;
+  const auto edge = [&](int bar) {
+    const float x = (histogram.start_of(bar) - first) * pixels_per_degree;
+    return static_cast<int>(std::clamp<float>(x, 0, strip.width));
+  };
+  // The same for all bars, whose widths differ by a pixel when the step is not a whole number of them
+  const int gap = histogram.step / 100.0f * pixels_per_degree >= 3 ? 1 : 0;
+  for (int bar = 0; bar < histogram.count; bar++) {
+    const int left = edge(bar);
+    const int pitch = edge(bar + 1) - left;
+    const int width = std::max(pitch - gap, 0);
+    const int height = std::lround(std::clamp(histogram.heights[bar], 0.0f, 1.0f) * (base - 2));
+    if (height == 0)
+      continue;
+    const int color = (left + pitch / 2) * 255 / strip.width;
+    strip.fill(left, base - height, width, height, lut == nullptr ? COLOR_WHITE : lut[std::min(color, 255)]);
+    strip.fill(left, base - height, width, 1, COLOR_WHITE);
+  }
 }
 
 }  // namespace esphome::uvc_thermal_camera

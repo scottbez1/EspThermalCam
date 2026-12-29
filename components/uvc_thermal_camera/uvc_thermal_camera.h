@@ -114,6 +114,8 @@ class UvcThermalCamera final : public camera::Camera {
   void set_view(int width, int height, int scale16, int rotation, bool mirror) {
     this->view_ = View{nullptr, width, height, scale16, rotation, mirror};
   }
+  /// Rows below the camera's picture for the histogram, 0 for none.
+  void set_histogram_height(int height) { this->histogram_height_ = height; }
   void set_image_source(ImageSource source) { this->image_source_ = source; }
   void set_temperature_range(float low, float high, bool fixed) {
     this->range_low_ = low;
@@ -210,7 +212,9 @@ class UvcThermalCamera final : public camera::Camera {
   void process_frame_(const uvc_host_frame_t *frame);
   void measure_(const uint16_t *raw);
   bool render_(const uint8_t *frame, uint16_t *picture);
+  void draw_histogram_(uint16_t *picture);
   void draw_overlay_(const uint16_t *raw, uint16_t *picture);
+  int total_height_() const { return this->view_.height + this->histogram_height_; }
   void encode_(const uint16_t *picture, uint8_t single, uint8_t stream);
   void log_statistics_();
 
@@ -219,7 +223,8 @@ class UvcThermalCamera final : public camera::Camera {
   void deliver_jpegs_();
 
   // Configuration
-  View view_{};
+  View view_{};  // without the histogram
+  int histogram_height_{0};
   uint32_t idle_interval_{0};
   uint32_t update_interval_{1000};
   float marker_threshold_{2.0f};
@@ -271,6 +276,9 @@ class UvcThermalCamera final : public camera::Camera {
   uint32_t bad_frames_{0};
   float auto_low_{NAN};
   float auto_high_{NAN};
+  float shown_low_{0};  // raw values at the ends of the colours, or of the frame for the preview
+  float shown_high_{0};
+  Histogram histogram_;
   uint8_t drawing_{0};
   uint8_t frame_credit_{0};
   uint8_t lut_palette_{PALETTE_COUNT};

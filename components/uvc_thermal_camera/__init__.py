@@ -43,6 +43,7 @@ CONF_OVERLAY = "overlay"
 CONF_CROSSHAIR = "crosshair"
 CONF_MARKERS = "markers"
 CONF_LABELS = "labels"
+CONF_HISTOGRAM = "histogram"
 CONF_TEMPERATURE_UNIT = "temperature_unit"
 CONF_MAX_FRAMERATE = "max_framerate"
 CONF_IDLE_FRAMERATE = "idle_framerate"
@@ -120,10 +121,15 @@ DEFAULT_RANGE = {CONF_MIN_VALUE: 15.0, CONF_MAX_VALUE: 40.0}
 
 
 def view_size(config: ConfigType) -> tuple[int, int]:
-    """Size of the finished picture in pixels."""
+    """Size of the camera's picture in pixels, without the histogram."""
     scale16 = round(config[CONF_SCALE] * 16)
     size = SENSOR_WIDTH * scale16 // 16, SENSOR_HEIGHT * scale16 // 16
     return size[::-1] if config[CONF_ROTATION] in (90, 270) else size
+
+
+def histogram_height(config: ConfigType) -> int:
+    """Rows added below the picture: about a seventh of it, in whole JPEG blocks of 8."""
+    return -(-view_size(config)[1] // 56) * 8 if config[CONF_HISTOGRAM] else 0
 
 
 def _validate_scale(value: object) -> float:
@@ -309,6 +315,7 @@ CONFIG_SCHEMA = cv.All(
                 _validate_range,
             ),
             cv.Optional(CONF_OVERLAY, default={}): OVERLAY_SCHEMA,
+            cv.Optional(CONF_HISTOGRAM, default=False): cv.boolean,
             cv.Optional(CONF_JPEG_QUALITY, default=80): cv.int_range(min=10, max=100),
             cv.Optional(CONF_MAX_FRAMERATE, default=25): cv.int_range(min=1, max=25),
             cv.Optional(CONF_IDLE_FRAMERATE, default="0.1 fps"): cv.All(
@@ -373,7 +380,11 @@ async def to_code(config: ConfigType) -> None:
     await cg.register_component(var, config)
 
     width, height = view_size(config)
-    CORE.data.setdefault(DOMAIN, {})[str(config[CONF_ID])] = (width, height)
+    CORE.data.setdefault(DOMAIN, {})[str(config[CONF_ID])] = (
+        width,
+        height + histogram_height(config),
+    )
+    cg.add(var.set_histogram_height(histogram_height(config)))
     cg.add(var.set_usb_ids(config[CONF_VID], config[CONF_PID]))
     cg.add(
         var.set_view(

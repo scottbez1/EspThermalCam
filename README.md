@@ -12,15 +12,19 @@ family. It does on the microcontroller what
 The target board is the Guition JC4880P443 (ESP32-P4, 480x800). It needs an ESP32-P4: the 5 MB/s these cameras send
 does not fit through the full speed USB of the other chips.
 
-> **Status:** compiles with ESPHome 2026.12.2, and the decoding, statistics and drawing are tested on a PC. It has
-> not run on a board with a camera yet. Frame rate and USB behaviour still have to be confirmed there.
+> **Status:** works really well on real hardware: a Guition JC4880P443 with a rev 3.2 ESP32-P4 and a USB thermal
+> camera, on ESPHome 2026.12.2. See [what was tested](#tested-on-hardware).
 
 ## Getting started
 
 [`examples/guition-jc4880p443.yaml`](examples/guition-jc4880p443.yaml) is a complete configuration for the Guition
-board. Copy it, provide the secrets it names, and flash it.
+board. Copy it, provide the secrets it names, and flash it. It shows the picture with a histogram, the readings in °F, and
+buttons for an automatic or manual color range, with sliders for the manual one.
 
-- **Chip revision:** boards sold as "V3" have a newer ESP32-P4. Set `engineering_sample: false` for those.
+- **ESPHome version:** use 2026.12.2 or later. 2026.10.2 is too old to load the component.
+- **Chip revision:** the example is for ESP32-P4 revision 3 and later (boards sold as "V3"). Set `engineering_sample: true`
+  for older chips. The firmware of one does not run on the other: the board then restarts over and over, with an illegal
+  instruction error from the bootloader. The bootloader and `esptool` print the revision.
 - **USB port:** the camera goes straight into the *high speed* USB-C port; the full speed one is for power and
   flashing. See the [diagram](#usb-ports-on-the-guition-board) below.
 - **Power:** power the board through the full speed USB-C port, or `VIN` on the 4 pin connector `CN2`. On the V1.0
@@ -50,6 +54,26 @@ In the log, a working camera looks like this, with a statistics line every 10 se
 
 25 fps needs the time per frame to stay below 40 ms.
 
+### Tested on hardware
+
+On the board above, with the 480x360 picture, overlay and histogram on the screen and sensors measuring every 200 ms:
+
+| | |
+|---|---|
+| Frame rate | about 25 fps, all the camera sends |
+| Processing | about 16 ms of the 40 ms available per frame; 13.5 ms without the histogram |
+| Errors | no dropped or incomplete frames and no USB errors in the logs checked |
+
+The device ran the camera and screen setup of the example, in a configuration of its own. Not tested on hardware:
+chips before revision 3, rotation, other scales, and displays without LVGL.
+
+### Keeping the picture smooth
+
+- **Do not redraw readings with every frame.** Updating three LVGL labels 25 times a second raised the time per frame
+  from 14 to 19 ms and made the picture visibly less smooth. An `update_interval` of `200ms` avoids that.
+- **Limit Home Assistant separately.** A sensor filter such as `throttle_with_priority: 60s` slows down what is sent.
+  Update the labels from `on_raw_value`, which runs before the filters. The example does both.
+
 ## Configuration
 
 ```yaml
@@ -70,6 +94,7 @@ uvc_thermal_camera:
 | `image_source` | `preview` | `preview` colours the camera's own enhanced picture, as PyThermalCamera does. `radiometric` colours the measured temperatures. |
 | `temperature_range` | automatic | `min_value` and `max_value` of the colour scale, for `radiometric` only. |
 | `overlay` | | `crosshair`, `markers`, `labels` (all `true`), `temperature_unit` (`C` or `F`), `threshold` (`2.0`: how many degrees C the extremes must differ from the average to be marked). |
+| `histogram` | `false` | Adds a [histogram](#histogram) below the picture. |
 | `jpeg_quality` | `80` | 10 to 100. |
 | `max_framerate` | `25` | Limit for the network streams. The screen always gets every frame. |
 | `idle_framerate` | `0.1 fps` | How often Home Assistant's still image refreshes while nobody watches. |
@@ -110,6 +135,17 @@ uvc_thermal_camera:
       id: palette_select
     crosshair: false
 ```
+
+### Histogram
+
+`histogram: true` makes the picture about a seventh taller (480x360 becomes 480x416) and draws there how many pixels have
+which temperature. The bars span the color range and have its colors, so they double as a legend; the first and last bar
+include everything beyond the range. Heights are square roots, which keeps small spots visible. With the `Built-in`
+picture, whose colors do not stand for temperatures, the bars are white and span the coldest to the hottest pixel.
+
+Each bar covers a round span, such as 0.5 °F, in the unit of the labels. The span depends on the range, but is never less
+than 0.1 °C or 0.2 °F: the values the tested camera really sends are about 0.08 °C apart, with holes that are smoothed
+over. The scale below the bars has ticks at round temperatures.
 
 ### Picture
 
@@ -201,6 +237,7 @@ camera does not offer that format, the log says so.
 g++ -std=c++20 -O1 -fsanitize=address,undefined -Wall -Wextra -I components/uvc_thermal_camera \
   tests/test_thermal_frame.cpp -o /tmp/test_thermal_frame && /tmp/test_thermal_frame
 esphome compile tests/no-lvgl.yaml
+esphome compile examples/guition-jc4880p443.yaml # needs the secrets it names
 ```
 
 ## Credits

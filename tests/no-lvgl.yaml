@@ -37,6 +37,7 @@ uvc_thermal_camera:
     crosshair: false
     temperature_unit: F
     threshold: 5
+  histogram: true
   jpeg_quality: 60
   max_framerate: 10
   idle_framerate: 0 fps
