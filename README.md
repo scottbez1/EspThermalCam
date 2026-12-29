@@ -15,6 +15,8 @@ does not fit through the full speed USB of the other chips.
 > **Status:** works really well on real hardware: a Guition JC4880P443 with a rev 3.2 ESP32-P4 and a USB thermal
 > camera, on ESPHome 2026.12.2. See [what was tested](#tested-on-hardware).
 
+<img src="docs/guition-thermal-photo.jpg" width="360" alt="The Guition board showing a hand in false colors with crosshair and hot and cold markers, a temperature histogram below it, the center, min and max temperatures, and buttons and sliders for the color range">
+
 ## Getting started
 
 [`examples/guition-jc4880p443.yaml`](examples/guition-jc4880p443.yaml) is a complete configuration for the Guition
