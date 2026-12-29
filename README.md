@@ -105,6 +105,12 @@ uvc_thermal_camera:
 | `controls` | all | Entities for changing settings while it runs, see [below](#controls). |
 | `on_frame` | | Automation that runs for each new picture. |
 
+### In Home Assistant
+
+The device brings its camera, sensors and settings along. Left, a dashboard made from them; right, the device page:
+
+<img src="docs/home-assistant-dashboard.jpg" width="400" alt="Dashboard with the live thermal picture and histogram, center and median temperature, a switch for streaming and a palette menu"> <img src="docs/home-assistant-entities.jpg" width="260" alt="Device page listing the temperature sensors, the settings for color range, overlay, palette and picture mode, and the connection state and frame rate">
+
 ### Controls
 
 These entities are created by default, so they show up in Home Assistant without being listed. They remember their
